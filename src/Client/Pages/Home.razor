@@ -1,0 +1,422 @@
+﻿@page "/"
+@using System.Diagnostics
+@using System.Globalization
+@using System.Text.Json
+@inject HttpClient Http
+@inject IJSRuntime JS
+@inject OpfsCryptoService OpfsCrypto
+@implements IAsyncDisposable
+
+<PageTitle>Encrypted Parquet cache in OPFS</PageTitle>
+
+<header class="top" data-testid="header">
+    <p class="eyebrow">Proof of concept · synthetic data</p>
+    <h1>Encrypted Parquet cache in OPFS</h1>
+    <p class="lede">
+        An enterprise Blazor WebAssembly analytics app keeps a Parquet extract in the browser's Origin Private
+        File System. Here the file is encrypted with AES-256-GCM through the Web Crypto API before it touches
+        disk, under a per-user key that only ever lives in memory.
+    </p>
+    <p class="meta" data-testid="env">
+        DuckDB-WASM @(duckDbVersion ?? "starting…") · file <code>@FileName</code> · OPFS
+    </p>
+</header>
+
+@if (error is not null)
+{
+    <div class="alert" role="alert" data-testid="error">@error</div>
+}
+
+<section class="card" data-testid="section-signin">
+    <div class="card-head">
+        <h2><span class="step">1</span> Sign in</h2>
+        <span class="badge badge-warn" title="Two fake users and a signed cookie. Not real authentication.">DEMO ONLY</span>
+    </div>
+    <p class="note">DEMO ONLY: two fake users and a signed cookie, no password. A real app uses its identity provider; the server only needs a stable user id to derive the key from.</p>
+    @if (user is null)
+    {
+        <div class="actions">
+            <button class="btn" data-testid="signin-alice" disabled="@busy" @onclick='() => SignIn("alice")'>Sign in as alice</button>
+            <button class="btn" data-testid="signin-bob" disabled="@busy" @onclick='() => SignIn("bob")'>Sign in as bob</button>
+        </div>
+    }
+    else
+    {
+        <div class="actions">
+            <span class="who">Signed in as <strong data-testid="signed-in-as">@user</strong></span>
+            <button class="btn btn-quiet" data-testid="signout" disabled="@busy" @onclick="SignOut">Sign out</button>
+        </div>
+        <p class="hint">Sign out calls <code>ForgetKeyAsync</code> and drops the decrypted data from DuckDB. The encrypted file stays in OPFS.</p>
+    }
+</section>
+
+<section class="card" data-testid="section-load">
+    <div class="card-head">
+        <h2><span class="step">2</span> Load data</h2>
+        @if (load is not null)
+        {
+            <span class="badge @(load.Hit ? "badge-hit" : "badge-miss")" data-testid="load-status">@(load.Hit ? "Cache hit" : "Cache miss")</span>
+        }
+    </div>
+    <p class="note">Cache first: read the encrypted file from OPFS and decrypt it in memory. On a miss, download it, encrypt it, write it to OPFS and hand the plaintext to DuckDB as an in-memory buffer.</p>
+    <div class="actions">
+        <button class="btn btn-primary" data-testid="load-button" disabled="@(busy || user is null)" @onclick="LoadData">Load data</button>
+        @if (user is null)
+        {
+            <span class="hint">Sign in first.</span>
+        }
+    </div>
+    @if (load is not null)
+    {
+        <dl class="timings" data-testid="load-timings">
+            <div><dt>Cache key (once per session)</dt><dd>@Ms(load.KeyMs)</dd></div>
+            <div><dt>@(load.Hit ? "Read + decrypt + open" : "Cache check (miss)")</dt><dd>@Ms(load.OpenMs)</dd></div>
+            @if (!load.Hit)
+            {
+                <div><dt>Download (@Mb(load.DownloadBytes))</dt><dd>@Ms(load.DownloadMs)</dd></div>
+                <div><dt>Encrypt + write + open</dt><dd>@Ms(load.StoreMs)</dd></div>
+            }
+            <div class="total"><dt>Total</dt><dd data-testid="load-total-ms">@Ms(load.TotalMs)</dd></div>
+        </dl>
+        <p class="check @(load.Matches ? "ok" : "bad")" data-testid="load-check">
+            @load.Rows.ToString("N0", CultureInfo.InvariantCulture) rows, total @Money(load.Total):
+            @(load.Matches ? "matches the server's totals" : "does NOT match the server's totals")
+        </p>
+    }
+</section>
+
+<section class="card" data-testid="section-query">
+    <div class="card-head"><h2><span class="step">3</span> Sample query</h2></div>
+    <p class="note">Totals by currency and the top 10 accounts, run by DuckDB-WASM over the decrypted in-memory copy.</p>
+    <div class="actions">
+        <button class="btn" data-testid="query-button" disabled="@(busy || load is null)" @onclick="RunQuery">Run sample query</button>
+        @if (queryMs is not null)
+        {
+            <span class="hint" data-testid="query-ms">Both queries: @Ms(queryMs.Value)</span>
+        }
+    </div>
+    @if (byCurrency is not null && topAccounts is not null)
+    {
+        <div class="grid2">
+            <table data-testid="currency-table">
+                <caption>Totals by currency</caption>
+                <thead><tr><th>Currency</th><th class="num">Entries</th><th class="num">Total</th></tr></thead>
+                <tbody>
+                    @foreach (var row in byCurrency.Rows)
+                    {
+                        <tr><td>@row[0]</td><td class="num">@Count(row[1])</td><td class="num">@Money(row[2].GetString())</td></tr>
+                    }
+                </tbody>
+            </table>
+            <table data-testid="accounts-table">
+                <caption>Top 10 accounts</caption>
+                <thead><tr><th>Account</th><th class="num">Entries</th><th class="num">Total</th></tr></thead>
+                <tbody>
+                    @foreach (var row in topAccounts.Rows)
+                    {
+                        <tr><td>@row[0]</td><td class="num">@Count(row[1])</td><td class="num">@Money(row[2].GetString())</td></tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>
+
+<section class="card" data-testid="section-disk">
+    <div class="card-head"><h2><span class="step">4</span> What's on disk</h2></div>
+    <p class="note">The raw bytes of the cached file in OPFS, next to a control: the same download written unencrypted, as a cache without encryption would do (deleted again right after the check).</p>
+    <div class="actions">
+        <button class="btn" data-testid="disk-button" disabled="@(busy || user is null)" @onclick="InspectDisk">Inspect OPFS</button>
+    </div>
+    @if (diskEncrypted is not null && diskControl is not null)
+    {
+        <div class="table-wrap">
+            <table class="disk" data-testid="disk-table">
+                <thead><tr><th></th><th>Encrypted cache</th><th>Plaintext control</th></tr></thead>
+                <tbody>
+                    <tr><th>File</th><td><code>@diskEncrypted.Name</code></td><td><code>@diskControl.Name</code></td></tr>
+                    <tr><th>Size</th><td data-testid="disk-enc-size">@Bytes(diskEncrypted)</td><td data-testid="disk-ctl-size">@Bytes(diskControl)</td></tr>
+                    <tr><th>First 32 bytes</th><td><code class="hex" data-testid="disk-enc-hex">@diskEncrypted.HeadHex</code></td><td><code class="hex" data-testid="disk-ctl-hex">@diskControl.HeadHex</code></td></tr>
+                    <tr><th>Starts with</th><td data-testid="disk-enc-magic"><code>@diskEncrypted.Magic</code></td><td data-testid="disk-ctl-magic"><code>@diskControl.Magic</code></td></tr>
+                    <tr><th>Parquet magic <code>PAR1</code></th><td data-testid="disk-enc-par1">@YesNo(diskEncrypted.ParquetMagic)</td><td data-testid="disk-ctl-par1">@YesNo(diskControl.ParquetMagic)</td></tr>
+                    <tr>
+                        <th>Readable account ids <code>ACC-…</code></th>
+                        <td class="@(diskEncrypted.AccountIds == 0 ? "ok" : "bad")" data-testid="disk-enc-text">@Readable(diskEncrypted)</td>
+                        <td class="bad" data-testid="disk-ctl-text">@Readable(diskControl)</td>
+                    </tr>
+                    <tr>
+                        <th>Readable column names</th>
+                        <td class="@(diskEncrypted.ColumnNames is { Length: > 0 } ? "bad" : "ok")">@Columns(diskEncrypted)</td>
+                        <td class="bad">@Columns(diskControl)</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    }
+    else if (diskEncrypted is not null && !diskEncrypted.Exists)
+    {
+        <p class="hint" data-testid="disk-empty">No cached file in OPFS yet. Load the data first.</p>
+    }
+</section>
+
+<section class="card" data-testid="section-tamper">
+    <div class="card-head"><h2><span class="step">5</span> Tamper</h2></div>
+    <p class="note">Flip one bit in the cached file, as if someone had edited it. AES-GCM authenticates every byte, so the next load can't decrypt it: the file is deleted and downloaded again.</p>
+    <div class="actions">
+        <button class="btn btn-danger" data-testid="tamper-button" disabled="@(busy || user is null)" @onclick="Tamper">Flip one bit</button>
+    </div>
+    @if (tamperMessage is not null)
+    {
+        <p class="hint" data-testid="tamper-status">@tamperMessage</p>
+    }
+</section>
+
+<section class="card" data-testid="section-log">
+    <div class="card-head"><h2>Activity</h2></div>
+    <ol class="log" data-testid="log">
+        @foreach (var entry in log.AsEnumerable().Reverse())
+        {
+            <li class="log-@entry.Kind"><time>@entry.At.ToString("HH:mm:ss", CultureInfo.InvariantCulture)</time> @entry.Message</li>
+        }
+    </ol>
+</section>
+
+<footer class="foot">
+    <p>Source: <a href="https://github.com/MaxRecursion/encrypted-opfs-webcrypto">github.com/MaxRecursion/encrypted-opfs-webcrypto</a> · MIT</p>
+</footer>
+
+@code {
+    private const string FileName = "ledger.parquet";
+    private const string ParquetUrl = "api/ledger.parquet";
+
+    private IJSObjectReference? duckDb;
+    private IJSObjectReference? tools;
+    private string? duckDbVersion;
+    private string? user;
+    private bool busy;
+    private string? error;
+
+    private LoadResult? load;
+    private QueryResult? byCurrency;
+    private QueryResult? topAccounts;
+    private double? queryMs;
+    private DiskReport? diskEncrypted;
+    private DiskReport? diskControl;
+    private string? tamperMessage;
+    private readonly List<LogEntry> log = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        var me = await Http.GetFromJsonAsync<Me>("api/demo/me");
+        user = me?.Name;
+        Log(user is null ? "Ready. Sign in to start." : $"Signed in as {user} (cookie from an earlier visit). The cache key is fetched on the first load.");
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            var db = await GetDuckDbAsync();
+            duckDbVersion = await db.InvokeAsync<string>("init");
+        }
+        catch (Exception e)
+        {
+            error = $"DuckDB-WASM did not start: {e.Message}. Did you run npm run build:duckdb?";
+        }
+        StateHasChanged();
+    }
+
+    private Task SignIn(string name) => Run(async () =>
+    {
+        (await Http.PostAsync($"api/demo/sign-in/{name}", null)).EnsureSuccessStatusCode();
+        user = name;
+        ResetResults();
+        Log($"Signed in as {name} (demo only).");
+    });
+
+    private Task SignOut() => Run(async () =>
+    {
+        await OpfsCrypto.ForgetKeyAsync();
+        if (duckDb is not null)
+            await duckDb.InvokeVoidAsync("forgetParquet", FileName);
+        (await Http.PostAsync("api/demo/sign-out", null)).EnsureSuccessStatusCode();
+        Log($"Signed out {user}: key forgotten (ForgetKeyAsync), decrypted copy dropped from DuckDB.");
+        user = null;
+        ResetResults();
+    });
+
+    private Task LoadData() => Run(async () =>
+    {
+        ResetResults(keepTamperMessage: true);
+        var db = await GetDuckDbAsync();
+        duckDbVersion ??= await db.InvokeAsync<string>("init");
+
+        var total = Stopwatch.StartNew();
+        var step = Stopwatch.StartNew();
+        await OpfsCrypto.EnsureKeyAsync(); // once per session; repeat calls are free
+        double keyMs = step.Elapsed.TotalMilliseconds;
+
+        step.Restart();
+        bool hit = await db.InvokeAsync<bool>("openCachedParquet", FileName);
+        double openMs = step.Elapsed.TotalMilliseconds;
+
+        double downloadMs = 0, storeMs = 0;
+        long downloadBytes = 0;
+        if (!hit)
+        {
+            step.Restart();
+            byte[] parquet = await Http.GetByteArrayAsync(ParquetUrl);
+            downloadMs = step.Elapsed.TotalMilliseconds;
+            downloadBytes = parquet.LongLength;
+
+            step.Restart();
+            await db.InvokeVoidAsync("storeAndOpenParquet", FileName, parquet);
+            storeMs = step.Elapsed.TotalMilliseconds;
+        }
+        double totalMs = total.Elapsed.TotalMilliseconds;
+
+        // Check the data against totals the server computed while generating the file.
+        var check = await Query($"SELECT COUNT(*) AS n, CAST(SUM(amount) AS VARCHAR) AS total FROM read_parquet('{FileName}')");
+        var summary = await Http.GetFromJsonAsync<LedgerSummary>("api/ledger/summary");
+        long rows = check.Rows[0][0].GetInt64();
+        string? sum = check.Rows[0][1].GetString();
+        bool matches = summary is not null && rows == summary.Rows && sum == summary.TotalAmount;
+
+        load = new LoadResult(hit, keyMs, openMs, downloadMs, downloadBytes, storeMs, totalMs, rows, sum, matches);
+        Log(hit
+            ? $"Cache hit: read and decrypted {FileName} from OPFS in {Ms(openMs)} (total {Ms(totalMs)})."
+            : $"Cache miss: downloaded {Mb(downloadBytes)} in {Ms(downloadMs)}, encrypted and stored in {Ms(storeMs)} (total {Ms(totalMs)}).",
+            hit ? "hit" : "miss");
+        if (!matches) Log("Query results do not match the server's totals.", "error");
+    });
+
+    private Task RunQuery() => Run(async () =>
+    {
+        byCurrency = await Query($"""
+            SELECT currency, COUNT(*) AS entries, CAST(SUM(amount) AS VARCHAR) AS total
+            FROM read_parquet('{FileName}') GROUP BY currency ORDER BY currency
+            """);
+        topAccounts = await Query($"""
+            SELECT account, COUNT(*) AS entries, CAST(SUM(amount) AS VARCHAR) AS total
+            FROM read_parquet('{FileName}') GROUP BY account ORDER BY SUM(amount) DESC, account LIMIT 10
+            """);
+        queryMs = byCurrency.Ms + topAccounts.Ms;
+        Log($"Sample query: totals by currency in {Ms(byCurrency.Ms)}, top 10 accounts in {Ms(topAccounts.Ms)}.");
+    });
+
+    private Task InspectDisk() => Run(async () =>
+    {
+        var t = await GetToolsAsync();
+        diskEncrypted = await t.InvokeAsync<DiskReport>("inspect", FileName);
+        diskControl = null;
+        if (!diskEncrypted.Exists)
+        {
+            Log("Nothing cached in OPFS yet.");
+            return;
+        }
+        diskControl = await t.InvokeAsync<DiskReport>("inspectPlaintextControl", ParquetUrl);
+        Log($"On disk: {FileName} starts with \"{diskEncrypted.Magic}\" and has {diskEncrypted.AccountIds:N0} readable account ids; the plaintext control has {diskControl.AccountIds:N0}.");
+    });
+
+    private Task Tamper() => Run(async () =>
+    {
+        var t = await GetToolsAsync();
+        var flip = await t.InvokeAsync<FlipResult?>("flipOneBit", FileName);
+        if (flip is null)
+        {
+            tamperMessage = "Nothing cached in OPFS yet. Load the data first.";
+            return;
+        }
+        tamperMessage = $"Flipped one bit in byte {flip.Offset:N0} of {flip.Size:N0} (0x{flip.Before:x2} → 0x{flip.After:x2}). Load data again: it should be a cache miss.";
+        Log($"Tampered: flipped one bit in byte {flip.Offset:N0} of {FileName}.", "error");
+    });
+
+    private async Task Run(Func<Task> action)
+    {
+        if (busy) return;
+        busy = true;
+        error = null;
+        try
+        {
+            await action();
+        }
+        catch (Exception e)
+        {
+            error = e.Message;
+            Log($"Error: {e.Message}", "error");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task<QueryResult> Query(string sql) =>
+        await (await GetDuckDbAsync()).InvokeAsync<QueryResult>("query", sql);
+
+    private async Task<IJSObjectReference> GetDuckDbAsync() =>
+        duckDb ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/duckdbCache.js");
+
+    private async Task<IJSObjectReference> GetToolsAsync() =>
+        tools ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/demoTools.js");
+
+    private void ResetResults(bool keepTamperMessage = false)
+    {
+        load = null;
+        byCurrency = topAccounts = null;
+        queryMs = null;
+        diskEncrypted = diskControl = null;
+        if (!keepTamperMessage) tamperMessage = null;
+    }
+
+    private void Log(string message, string kind = "info") => log.Add(new LogEntry(DateTime.Now, message, kind));
+
+    private static string Ms(double ms) => ms >= 100
+        ? $"{ms.ToString("N0", CultureInfo.InvariantCulture)} ms"
+        : $"{ms.ToString("0.0", CultureInfo.InvariantCulture)} ms";
+
+    private static string Mb(long bytes) => $"{(bytes / 1024d / 1024d).ToString("0.0", CultureInfo.InvariantCulture)} MB";
+
+    private static string Bytes(DiskReport r) => $"{r.Size.ToString("N0", CultureInfo.InvariantCulture)} bytes";
+
+    private static string Money(string? value) =>
+        decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out var d)
+            ? d.ToString("N2", CultureInfo.InvariantCulture)
+            : value ?? "";
+
+    private static string Count(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Number ? value.GetInt64().ToString("N0", CultureInfo.InvariantCulture) : value.ToString();
+
+    private static string YesNo(bool value) => value ? "Yes" : "No";
+
+    private static string Readable(DiskReport r) => r.AccountIds == 0
+        ? "None"
+        : $"{r.AccountIds.ToString("N0", CultureInfo.InvariantCulture)}, e.g. {r.FirstAccountId}";
+
+    private static string Columns(DiskReport r) => r.ColumnNames is { Length: > 0 } ? string.Join(", ", r.ColumnNames) : "None";
+
+    public async ValueTask DisposeAsync()
+    {
+        if (duckDb is not null) await duckDb.DisposeAsync();
+        if (tools is not null) await tools.DisposeAsync();
+    }
+
+    private sealed record Me(string? Name);
+
+    private sealed record LoadResult(
+        bool Hit, double KeyMs, double OpenMs, double DownloadMs, long DownloadBytes, double StoreMs, double TotalMs,
+        long Rows, string? Total, bool Matches);
+
+    private sealed record QueryResult(string[] Columns, JsonElement[][] Rows, double Ms);
+
+    private sealed record DiskReport(
+        string Name, bool Exists, long Size, string? HeadHex, string? Magic, bool StartsWithOpe1, bool ParquetMagic,
+        int AccountIds, string? FirstAccountId, string[]? ColumnNames);
+
+    private sealed record FlipResult(long Offset, int Before, int After, long Size);
+
+    private sealed record LedgerSummary(long Rows, long Bytes, string Sha256, string TotalAmount);
+
+    private sealed record LogEntry(DateTime At, string Message, string Kind);
+}
