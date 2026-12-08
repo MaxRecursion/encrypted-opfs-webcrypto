@@ -233,8 +233,8 @@ One flipped bit: the next load is a cache miss and the data is downloaded again:
 ## Limits
 
 - **Whole-file encryption.** The file is encrypted and decrypted in one piece, which keeps the code short.
-  Expect two to three times the file size in memory for a moment while it decrypts. Tested up to 300 MB.
-  For files over roughly 1 GB, switch to chunked encryption.
+  While it decrypts, the encrypted and the decrypted copy are both in memory. Tested up to 300 MB; much
+  larger files would need chunked encryption.
 - **No offline start.** The key comes from the server once per session, so the cache can't be read until
   the user is signed in and the server is reachable.
 - **One key per user for all cached files.** Rotation is all or nothing: bump `Version` and every cache
