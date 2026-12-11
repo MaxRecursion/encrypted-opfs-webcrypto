@@ -79,8 +79,9 @@ sequenceDiagram
     else missing, plaintext, wrong key or modified
         JS->>OPFS: delete file
         JS-->>UI: false (miss)
-        UI->>API: GET /api/ledger.parquet (no-store)
-        UI->>JS: storeAndOpenParquet(name, bytes)
+        UI->>JS: downloadAndOpenParquet(name, url)
+        JS->>API: GET /api/ledger.parquet (no-store)
+        API-->>JS: Parquet bytes
         JS->>OPFS: write OPE1 | IV | ciphertext + tag
         JS->>DB: registerFileBuffer(plaintext)
     end
@@ -101,11 +102,12 @@ sequenceDiagram
    readable text.
 4. **The file name is authenticated data.** It is passed to AES-GCM as additional authenticated data, so
    a file copied or renamed to another cache entry fails to decrypt.
-5. **Any failure is a cache miss.** No file, an old plaintext file, a wrong key, a flipped bit or a
-   truncated file: the file is deleted and the app downloads the data again. There is no error path for the
-   user to handle.
+5. **Missing or unusable files are cache misses.** An old plaintext file, a wrong key, a flipped bit or a
+   truncated file triggers deletion and a fresh download. Unexpected storage errors surface to the app.
 6. **Plaintext only in memory.** DuckDB runs on its default in-memory database and gets the decrypted bytes
-   with `registerFileBuffer`. Nothing decrypted is written back.
+   with `registerFileBuffer`. On a miss, the demo downloads directly in JavaScript, so the Parquet
+   buffer goes directly to the DuckDB worker after encryption. The first load starts DuckDB on demand,
+   which keeps its worker and WASM download off the sign-in path.
 
 Two things outside OPFS matter as much as the encryption:
 
@@ -249,9 +251,8 @@ One flipped bit: the next load is a cache miss and the data is downloaded again:
 
 ## Adding it to your own app
 
-[docs/INTEGRATION.md](docs/INTEGRATION.md) is the step-by-step guide: which files go where, the two lines
-that matter outside OPFS, what to remove from an existing OPFS cache, key rotation, and a prompt for an
-AI coding agent. The three code files in this repo are used as they are; only their namespaces changed.
+[docs/INTEGRATION.md](docs/INTEGRATION.md) walks through wiring the cache into an existing Blazor WebAssembly app, including
+authentication, DuckDB, migration from a plaintext cache, and rollout checks.
 
 ## License
 

@@ -41,6 +41,24 @@ export async function storeAndOpenParquet(name, bytes) {
     await db.registerFileBuffer(name, bytes);
 }
 
+/** Download from the app's cookie-authenticated API without copying Parquet through .NET. */
+export async function downloadAndOpenParquet(name, url) {
+    const start = performance.now();
+    const response = await fetch(new URL(url, document.baseURI), {
+        mode: 'same-origin',
+        cache: 'no-store',
+        redirect: 'error',
+    });
+    if (!response.ok) throw new Error(`Parquet download failed (HTTP ${response.status}).`);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const downloadMs = performance.now() - start;
+    const downloadBytes = bytes.byteLength;
+
+    const storeStart = performance.now();
+    await storeAndOpenParquet(name, bytes);
+    return { downloadMs, downloadBytes, storeMs: performance.now() - storeStart };
+}
+
 /** Drops the decrypted copy from DuckDB's memory, e.g. on sign-out. */
 export async function forgetParquet(name) {
     if (db) await db.dropFile(name);
@@ -56,7 +74,7 @@ export async function query(sql) {
     const table = await conn.query(sql);
     const ms = performance.now() - t0;
     const columns = table.schema.fields.map(f => f.name);
-    const rows = table.toArray().map(row => columns.map(c => plain(row[c])));
+    const rows = Array.from(table, row => columns.map(c => plain(row[c])));
     return { columns, rows, ms };
 }
 

@@ -18,7 +18,7 @@
         disk, under a per-user key that only ever lives in memory.
     </p>
     <p class="meta" data-testid="env">
-        DuckDB-WASM @(duckDbVersion ?? "starting…") · file <code>@FileName</code> · OPFS
+        DuckDB-WASM @duckDbVersion · file <code>@FileName</code> · OPFS
     </p>
 </header>
 
@@ -212,21 +212,6 @@
         Log(user is null ? "Ready. Sign in to start." : $"Signed in as {user} (cookie from an earlier visit). The cache key is fetched on the first load.");
     }
 
-    protected override async Task OnAfterRenderAsync(bool firstRender)
-    {
-        if (!firstRender) return;
-        try
-        {
-            var db = await GetDuckDbAsync();
-            duckDbVersion = await db.InvokeAsync<string>("init");
-        }
-        catch (Exception e)
-        {
-            error = $"DuckDB-WASM did not start: {e.Message}. Did you run npm run build:duckdb?";
-        }
-        StateHasChanged();
-    }
-
     private Task SignIn(string name) => Run(async () =>
     {
         (await Http.PostAsync($"api/demo/sign-in/{name}", null)).EnsureSuccessStatusCode();
@@ -249,10 +234,10 @@
     private Task LoadData() => Run(async () =>
     {
         ResetResults(keepTamperMessage: true);
+        var total = Stopwatch.StartNew();
         var db = await GetDuckDbAsync();
         duckDbVersion ??= await db.InvokeAsync<string>("init");
 
-        var total = Stopwatch.StartNew();
         var step = Stopwatch.StartNew();
         await OpfsCrypto.EnsureKeyAsync(); // once per session; repeat calls are free
         double keyMs = step.Elapsed.TotalMilliseconds;
@@ -265,14 +250,10 @@
         long downloadBytes = 0;
         if (!hit)
         {
-            step.Restart();
-            byte[] parquet = await Http.GetByteArrayAsync(ParquetUrl);
-            downloadMs = step.Elapsed.TotalMilliseconds;
-            downloadBytes = parquet.LongLength;
-
-            step.Restart();
-            await db.InvokeVoidAsync("storeAndOpenParquet", FileName, parquet);
-            storeMs = step.Elapsed.TotalMilliseconds;
+            var download = await db.InvokeAsync<DownloadResult>("downloadAndOpenParquet", FileName, ParquetUrl);
+            downloadMs = download.DownloadMs;
+            downloadBytes = download.DownloadBytes;
+            storeMs = download.StoreMs;
         }
         double totalMs = total.Elapsed.TotalMilliseconds;
 
@@ -403,6 +384,8 @@
     }
 
     private sealed record Me(string? Name);
+
+    private sealed record DownloadResult(double DownloadMs, long DownloadBytes, double StoreMs);
 
     private sealed record LoadResult(
         bool Hit, double KeyMs, double OpenMs, double DownloadMs, long DownloadBytes, double StoreMs, double TotalMs,

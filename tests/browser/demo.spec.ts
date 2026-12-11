@@ -38,14 +38,17 @@ test('the demo page end to end: miss, hit, query, disk, tamper, switch user, sig
         await expect(page.getByTestId('section-signin')).toContainText('DEMO ONLY');
         await page.getByTestId('signin-alice').click();
         await expect(page.getByTestId('signed-in-as')).toHaveText('alice');
+        const duckDbRequested = await page.evaluate(() =>
+            performance.getEntriesByType('resource').some(entry => new URL(entry.name).pathname.includes('/lib/duckdb/')));
+        expect(duckDbRequested).toBe(false);
         const summary = await ledgerSummary(page);
         timings.firstLoadMiss = await load(page, 'Cache miss');
 
         // A new app session (reload: the key is gone, the cookie isn't) hits the encrypted cache.
         await page.reload();
-        await expect(page.getByTestId('env')).toContainText('DuckDB-WASM v1.');
         await expect(page.getByTestId('signed-in-as')).toHaveText('alice');
         timings.reloadHit = await load(page, 'Cache hit');
+        await expect(page.getByTestId('env')).toContainText('DuckDB-WASM v1.');
 
         // Sample query.
         await page.getByTestId('query-button').click();

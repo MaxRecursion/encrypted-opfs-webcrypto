@@ -1,4 +1,4 @@
-// The checks from docs/INTEGRATION.md's "Tested" section, run against opfsCrypto.js and the two
+// Integration checks for opfsCrypto.js and the two
 // DuckDB functions in duckdbCache.js, in a real browser with a real OPFS.
 
 import { browserInfo, expect, ledgerSummary, loadKey, saveMeasurement, signIn, test } from './fixtures';

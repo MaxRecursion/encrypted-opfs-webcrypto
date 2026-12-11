@@ -38,15 +38,16 @@ export function clearKey() {
 /** Encrypt `data` (a Uint8Array) and write it to OPFS as `name`. The old file stays intact until the write completes. */
 export async function saveEncrypted(name, data) {
     const k = requireKey();
-    const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
+    const header = new Uint8Array(HEADER_BYTES);
+    header.set(MAGIC);
+    const iv = crypto.getRandomValues(header.subarray(MAGIC.length));
     const ciphertext = await crypto.subtle.encrypt(
         { name: 'AES-GCM', iv, additionalData: encoder.encode(name) }, k, data);
 
     const handle = await (await navigator.storage.getDirectory()).getFileHandle(name, { create: true });
     const writable = await handle.createWritable();
     try {
-        await writable.write(MAGIC);
-        await writable.write(iv);
+        await writable.write(header);
         await writable.write(ciphertext);
         await writable.close();
     } catch (e) {
