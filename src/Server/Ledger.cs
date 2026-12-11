@@ -43,6 +43,10 @@ public static class LedgerGenerator
 {
     private const int RowGroupSize = 250_000;
 
+    private static readonly string[] Accounts = Enumerable.Range(1, 2000)
+        .Select(id => string.Create(CultureInfo.InvariantCulture, $"ACC-{id:D5}")).ToArray();
+    private static readonly string[] CostCenters = Enumerable.Range(100, 40)
+        .Select(id => string.Create(CultureInfo.InvariantCulture, $"CC-{id}")).ToArray();
     private static readonly string[] Currencies = ["USD", "EUR", "GBP", "INR", "JPY", "CHF"];
     private static readonly int[] CurrencyWeights = [40, 25, 15, 10, 5, 5];
 
@@ -87,8 +91,8 @@ public static class LedgerGenerator
 
                     // Skewed towards low account numbers so the "top 10 accounts" query has a clear answer.
                     double u = random.NextDouble();
-                    accounts[i] = string.Create(CultureInfo.InvariantCulture, $"ACC-{(int)(u * u * 2000) + 1:D5}");
-                    costCenters[i] = string.Create(CultureInfo.InvariantCulture, $"CC-{random.Next(100, 140)}");
+                    accounts[i] = Accounts[(int)(u * u * Accounts.Length)];
+                    costCenters[i] = CostCenters[random.Next(CostCenters.Length)];
                     currencies[i] = PickCurrency(random);
 
                     // Mostly debits, some credits, in cents so the value is exact.
